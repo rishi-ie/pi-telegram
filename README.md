@@ -4,20 +4,26 @@
 
 > Full pi build session: [View the session transcript](https://pi.dev/session/#14acfe07b7844c8abec55ed9fbddc17f), which captures the full pi session in which `pi-telegram` was built.
 
-Telegram DM bridge for pi with multi-bot support.
+Telegram DM bridge for pi with **multi-bot support**. Manage multiple Telegram bots and connect different sessions to different bots.
 
-## Install
+## Quick Install
 
-From git:
+Give this prompt to your pi agent:
 
-```bash
-pi install git:github.com/rishi-ie/pi-telegram
+```
+Install the pi-telegram extension from git:github.com/rishi-ie/pi-telegram
 ```
 
 Or for a single run:
 
-```bash
+```
 pi -e git:github.com/rishi-ie/pi-telegram
+```
+
+Or manually:
+
+```bash
+pi install git:github.com/rishi-ie/pi-telegram
 ```
 
 ## Configure
@@ -29,23 +35,17 @@ pi -e git:github.com/rishi-ie/pi-telegram
 3. Pick a name and username
 4. Copy the bot token
 
-### pi
-
-The extension stores config in:
-
-```text
-~/.pi/agent/telegram-bots.json
-```
-
-## Commands
-
-### Create a bot
+### Create a bot in pi
 
 ```bash
 /telegram-create
 ```
 
-Prompts for a bot name and token, then saves it to the config.
+Prompts for:
+- **Bot name** - a unique identifier (e.g., `project-a`, `work-bot`)
+- **Bot token** - paste your Telegram bot token
+
+The bot is validated against the Telegram API and saved to config.
 
 ### Connect to a bot
 
@@ -53,7 +53,14 @@ Prompts for a bot name and token, then saves it to the config.
 /telegram-connect
 ```
 
-Shows a list of available bots. Select one to connect. Only one bot can be connected per session.
+Shows a list of available bots:
+```
+1. project-a (@MyProjectBot)
+2. work-bot (@WorkBot)
+3. test-bot (@TestBot)
+```
+
+Select one to connect. Only one bot can be connected per session.
 
 ### Disconnect
 
@@ -61,15 +68,13 @@ Shows a list of available bots. Select one to connect. Only one bot can be conne
 /telegram-disconnect
 ```
 
-Disconnects from the currently connected bot.
-
 ### Delete a bot
 
 ```bash
 /telegram-delete <name>
 ```
 
-Removes a bot from the config. Can also be called without arguments to select from a list.
+Or call without arguments to select from a list.
 
 ### Status
 
@@ -77,17 +82,22 @@ Removes a bot from the config. Can also be called without arguments to select fr
 /telegram-status
 ```
 
-Shows all configured bots and their connection status:
+Shows all bots and their connection status:
 
 ```
 === Telegram Bots ===
-- my-bot: @MyBot [session-name]
-- other-bot: @OtherBot (idle)
-- project-bot: @ProjectBot (unpaired)
+- project-a: @MyProjectBot [my-project-session]
+- work-bot: @WorkBot (idle)
+- test-bot: @TestBot (unpaired)
 
-Current session: session-name
-Connected: my-bot
+Current session: my-project-session
+Connected: project-a
 ```
+
+Status indicators:
+- `[session-name]` - bot is connected in this session
+- `(idle)` - bot is configured but not currently connected
+- `(unpaired)` - bot needs Telegram account pairing
 
 ## Pair your Telegram account
 
@@ -97,6 +107,14 @@ After connecting to a bot:
 2. Send `/start`
 
 The first DM user becomes the allowed Telegram user for that bot. The bridge only accepts messages from that user.
+
+## Config Location
+
+The extension stores config in:
+
+```text
+~/.pi/agent/telegram-bots.json
+```
 
 ## Usage
 
@@ -150,6 +168,34 @@ If you send more Telegram messages while pi is busy, they are queued and process
 The extension streams assistant text previews back to Telegram while pi is generating.
 
 It tries Telegram draft streaming first with `sendMessageDraft`. If that is not supported for your bot, it falls back to `sendMessage` plus `editMessageText`.
+
+## Multi-Session Support
+
+Each pi session can connect to a different Telegram bot. The session is identified by the current working directory name.
+
+Example workflow:
+```
+# Terminal 1 - Project A
+cd ~/projects/project-a && pi
+/telegram-connect  # select "project-a" bot
+
+# Terminal 2 - Project B
+cd ~/projects/project-b && pi
+/telegram-create   # create a new bot
+/telegram-connect # select "project-b" bot
+
+# Now you have two independent sessions, each connected to its own bot
+```
+
+## Commands Reference
+
+| Command | Description |
+|---------|-------------|
+| `/telegram-create` | Create a new bot instance |
+| `/telegram-connect` | Connect to an existing bot |
+| `/telegram-disconnect` | Disconnect from current bot |
+| `/telegram-delete <name>` | Remove a bot from config |
+| `/telegram-status` | Show all bots and their status |
 
 ## Notes
 
