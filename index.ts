@@ -1,5 +1,5 @@
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
-import { basename, extname, join } from "node:path";
+import { basename, dirname, extname, join } from "node:path";
 import { homedir } from "node:os";
 
 import type { ImageContent, TextContent } from "@mariozechner/pi-ai";
@@ -7,12 +7,19 @@ import type { AgentMessage } from "@mariozechner/pi-agent-core";
 import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
 import { Type } from "@sinclair/typebox";
 
-interface TelegramConfig {
-	botToken?: string;
-	botUsername?: string;
+// Bot configuration stored in config file
+interface BotConfig {
+	name: string;
+	token: string;
 	botId?: number;
+	username?: string;
 	allowedUserId?: number;
 	lastUpdateId?: number;
+}
+
+// Root config file structure
+interface TelegramBotsConfig {
+	bots: BotConfig[];
 }
 
 interface TelegramApiResponse<T> {
@@ -151,8 +158,7 @@ interface TelegramMediaGroupState {
 	flushTimer?: ReturnType<typeof setTimeout>;
 }
 
-const CONFIG_PATH = join(homedir(), ".pi", "agent", "telegram.json");
-const TEMP_DIR = join(homedir(), ".pi", "agent", "tmp", "telegram");
+const CONFIG_PATH = join(homedir(), ".pi", "agent", "telegram-bots.json");
 const TELEGRAM_PREFIX = "[telegram]";
 const MAX_MESSAGE_LENGTH = 4096;
 const MAX_ATTACHMENTS_PER_TURN = 10;
@@ -167,6 +173,16 @@ Telegram bridge extension is active.
 - [telegram] messages may include local temp file paths for Telegram attachments. Read those files as needed.
 - If a [telegram] user asked for a file or generated artifact, use the telegram_attach tool with the local file path so the extension can send it with your next final reply.
 - Do not assume mentioning a local file path in plain text will send it to Telegram. Use telegram_attach.`;
+
+function getSessionId(): string {
+	const cwd = process.cwd();
+	const parts = cwd.split(/[/\\]/).filter(Boolean);
+	return parts.length > 0 ? parts[parts.length - 1] : "default";
+}
+
+function getTempDir(): string {
+	return join(homedir(), ".pi", "agent", "tmp", `telegram-${getSessionId()}`);
+}
 
 function isTelegramPrompt(prompt: string): boolean {
 	return prompt.trimStart().startsWith(TELEGRAM_PREFIX);
@@ -269,23 +285,28 @@ function chunkParagraphs(text: string): string[] {
 	return chunks;
 }
 
-async function readConfig(): Promise<TelegramConfig> {
+async function readConfig(): Promise<TelegramBotsConfig> {
 	try {
 		const content = await readFile(CONFIG_PATH, "utf8");
-		const parsed = JSON.parse(content) as TelegramConfig;
-		return parsed;
+		return JSON.parse(content) as TelegramBotsConfig;
 	} catch {
-		return {};
+		return { bots: [] };
 	}
 }
 
-async function writeConfig(config: TelegramConfig): Promise<void> {
-	await mkdir(join(homedir(), ".pi", "agent"), { recursive: true });
+async function writeConfig(config: TelegramBotsConfig): Promise<void> {
+	await mkdir(dirname(CONFIG_PATH), { recursive: true });
 	await writeFile(CONFIG_PATH, JSON.stringify(config, null, "\t") + "\n", "utf8");
 }
 
+async function updateBotInConfig(config: TelegramBotsConfig, name: string, update: Partial<BotConfig>): Promise<TelegramBotsConfig> {
+	const newBots = config.bots.map((b) => (b.name === name ? { ...b, ...update } : b));
+	return { bots: newBots };
+}
+
 export default function (pi: ExtensionAPI) {
-	let config: TelegramConfig = {};
+	let config: TelegramBotsConfig = { bots: [] };
+	let currentBot: BotConfig | undefined;
 	let pollingController: AbortController | undefined;
 	let pollingPromise: Promise<void> | undefined;
 	let queuedTelegramTurns: PendingTelegramTurn[] = [];
@@ -293,7 +314,6 @@ export default function (pi: ExtensionAPI) {
 	let typingInterval: ReturnType<typeof setInterval> | undefined;
 	let currentAbort: (() => void) | undefined;
 	let preserveQueuedTurnsAsHistory = false;
-	let setupInProgress = false;
 	let previewState: TelegramPreviewState | undefined;
 	let draftSupport: "unknown" | "supported" | "unsupported" = "unknown";
 	let nextDraftId = 0;
@@ -311,15 +331,11 @@ export default function (pi: ExtensionAPI) {
 			ctx.ui.setStatus("telegram", `${label} ${theme.fg("error", "error")} ${theme.fg("muted", error)}`);
 			return;
 		}
-		if (!config.botToken) {
-			ctx.ui.setStatus("telegram", `${label} ${theme.fg("muted", "not configured")}`);
-			return;
-		}
-		if (!pollingPromise) {
+		if (!currentBot) {
 			ctx.ui.setStatus("telegram", `${label} ${theme.fg("muted", "disconnected")}`);
 			return;
 		}
-		if (!config.allowedUserId) {
+		if (!currentBot.allowedUserId) {
 			ctx.ui.setStatus("telegram", `${label} ${theme.fg("warning", "awaiting pairing")}`);
 			return;
 		}
@@ -336,14 +352,14 @@ export default function (pi: ExtensionAPI) {
 		body: Record<string, unknown>,
 		options?: { signal?: AbortSignal },
 	): Promise<TResponse> {
-		if (!config.botToken) throw new Error("Telegram bot token is not configured");
-		const response = await fetch(`https://api.telegram.org/bot${config.botToken}/${method}`, {
+		if (!currentBot?.token) throw new Error("No Telegram bot connected");
+		const response = await fetch(`https://api.telegram.org/bot${currentBot.token}/${method}`, {
 			method: "POST",
 			headers: { "content-type": "application/json" },
 			body: JSON.stringify(body),
 			signal: options?.signal,
 		});
-			const data = (await response.json()) as TelegramApiResponse<TResponse>;
+		const data = (await response.json()) as TelegramApiResponse<TResponse>;
 		if (!data.ok || data.result === undefined) {
 			throw new Error(data.description || `Telegram API ${method} failed`);
 		}
@@ -358,14 +374,14 @@ export default function (pi: ExtensionAPI) {
 		fileName: string,
 		options?: { signal?: AbortSignal },
 	): Promise<TResponse> {
-		if (!config.botToken) throw new Error("Telegram bot token is not configured");
+		if (!currentBot?.token) throw new Error("No Telegram bot connected");
 		const form = new FormData();
 		for (const [key, value] of Object.entries(fields)) {
 			form.set(key, value);
 		}
 		const buffer = await readFile(filePath);
 		form.set(fileField, new Blob([buffer]), fileName);
-		const response = await fetch(`https://api.telegram.org/bot${config.botToken}/${method}`, {
+		const response = await fetch(`https://api.telegram.org/bot${currentBot.token}/${method}`, {
 			method: "POST",
 			body: form,
 			signal: options?.signal,
@@ -378,11 +394,12 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	async function downloadTelegramFile(fileId: string, suggestedName: string): Promise<string> {
-		if (!config.botToken) throw new Error("Telegram bot token is not configured");
+		if (!currentBot?.token) throw new Error("No Telegram bot connected");
 		const file = await callTelegram<TelegramGetFileResult>("getFile", { file_id: fileId });
-		await mkdir(TEMP_DIR, { recursive: true });
-		const targetPath = join(TEMP_DIR, `${Date.now()}-${sanitizeFileName(suggestedName)}`);
-		const response = await fetch(`https://api.telegram.org/file/bot${config.botToken}/${file.file_path}`);
+		const tempDir = getTempDir();
+		await mkdir(tempDir, { recursive: true });
+		const targetPath = join(tempDir, `${Date.now()}-${sanitizeFileName(suggestedName)}`);
+		const response = await fetch(`https://api.telegram.org/file/bot${currentBot.token}/${file.file_path}`);
 		if (!response.ok) throw new Error(`Failed to download Telegram file: ${response.status}`);
 		const arrayBuffer = await response.arrayBuffer();
 		await writeFile(targetPath, Buffer.from(arrayBuffer));
@@ -637,34 +654,6 @@ export default function (pi: ExtensionAPI) {
 		return downloaded;
 	}
 
-	async function promptForConfig(ctx: ExtensionContext): Promise<void> {
-		if (!ctx.hasUI || setupInProgress) return;
-		setupInProgress = true;
-		try {
-			const token = await ctx.ui.input("Telegram bot token", "123456:ABCDEF...");
-			if (!token) return;
-
-			const nextConfig: TelegramConfig = { ...config, botToken: token.trim() };
-			const response = await fetch(`https://api.telegram.org/bot${nextConfig.botToken}/getMe`);
-			const data = (await response.json()) as TelegramApiResponse<TelegramUser>;
-			if (!data.ok || !data.result) {
-				ctx.ui.notify(data.description || "Invalid Telegram bot token", "error");
-				return;
-			}
-
-			nextConfig.botId = data.result.id;
-			nextConfig.botUsername = data.result.username;
-			config = nextConfig;
-			await writeConfig(config);
-			ctx.ui.notify(`Telegram bot connected: @${config.botUsername ?? "unknown"}`, "info");
-			ctx.ui.notify("Send /start to your bot in Telegram to pair this extension with your account.", "info");
-			await startPolling(ctx);
-			updateStatus(ctx);
-		} finally {
-			setupInProgress = false;
-		}
-	}
-
 	async function stopPolling(): Promise<void> {
 		stopTypingLoop();
 		pollingController?.abort();
@@ -826,8 +815,9 @@ export default function (pi: ExtensionAPI) {
 				firstMessage.message_id,
 				`Send me a message and I will forward it to pi. Commands: /status, /compact, stop.`,
 			);
-			if (config.allowedUserId === undefined && firstMessage.from) {
-				config.allowedUserId = firstMessage.from.id;
+			if (currentBot && currentBot.allowedUserId === undefined && firstMessage.from) {
+				currentBot.allowedUserId = firstMessage.from.id;
+				config = await updateBotInConfig(config, currentBot.name, { allowedUserId: currentBot.allowedUserId });
 				await writeConfig(config);
 				updateStatus(ctx);
 			}
@@ -868,14 +858,15 @@ export default function (pi: ExtensionAPI) {
 		const message = update.message || update.edited_message;
 		if (!message || message.chat.type !== "private" || !message.from || message.from.is_bot) return;
 
-		if (config.allowedUserId === undefined) {
-			config.allowedUserId = message.from.id;
+		if (currentBot && currentBot.allowedUserId === undefined) {
+			currentBot.allowedUserId = message.from.id;
+			config = await updateBotInConfig(config, currentBot.name, { allowedUserId: currentBot.allowedUserId });
 			await writeConfig(config);
 			updateStatus(ctx);
 			await sendTextReply(message.chat.id, message.message_id, "Telegram bridge paired with this account.");
 		}
 
-		if (message.from.id !== config.allowedUserId) {
+		if (currentBot && message.from.id !== currentBot.allowedUserId) {
 			await sendTextReply(message.chat.id, message.message_id, "This bot is not authorized for your account.");
 			return;
 		}
@@ -884,7 +875,7 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	async function pollLoop(ctx: ExtensionContext, signal: AbortSignal): Promise<void> {
-		if (!config.botToken) return;
+		if (!currentBot?.token) return;
 
 		try {
 			await callTelegram("deleteWebhook", { drop_pending_updates: false }, { signal });
@@ -892,12 +883,13 @@ export default function (pi: ExtensionAPI) {
 			// ignore
 		}
 
-		if (config.lastUpdateId === undefined) {
+		if (currentBot.lastUpdateId === undefined) {
 			try {
 				const updates = await callTelegram<TelegramUpdate[]>("getUpdates", { offset: -1, limit: 1, timeout: 0 }, { signal });
 				const last = updates.at(-1);
 				if (last) {
-					config.lastUpdateId = last.update_id;
+					currentBot.lastUpdateId = last.update_id;
+					config = await updateBotInConfig(config, currentBot.name, { lastUpdateId: currentBot.lastUpdateId });
 					await writeConfig(config);
 				}
 			} catch {
@@ -910,7 +902,7 @@ export default function (pi: ExtensionAPI) {
 				const updates = await callTelegram<TelegramUpdate[]>(
 					"getUpdates",
 					{
-						offset: config.lastUpdateId !== undefined ? config.lastUpdateId + 1 : undefined,
+						offset: currentBot.lastUpdateId !== undefined ? currentBot.lastUpdateId + 1 : undefined,
 						limit: 10,
 						timeout: 30,
 						allowed_updates: ["message", "edited_message"],
@@ -918,7 +910,8 @@ export default function (pi: ExtensionAPI) {
 					{ signal },
 				);
 				for (const update of updates) {
-					config.lastUpdateId = update.update_id;
+					currentBot.lastUpdateId = update.update_id;
+					config = await updateBotInConfig(config, currentBot.name, { lastUpdateId: currentBot.lastUpdateId });
 					await writeConfig(config);
 					await handleUpdate(update, ctx);
 				}
@@ -934,7 +927,7 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	async function startPolling(ctx: ExtensionContext): Promise<void> {
-		if (!config.botToken || pollingPromise) return;
+		if (!currentBot?.token || pollingPromise) return;
 		pollingController = new AbortController();
 		pollingPromise = pollLoop(ctx, pollingController.signal).finally(() => {
 			pollingPromise = undefined;
@@ -978,51 +971,173 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
-	pi.registerCommand("telegram-setup", {
-		description: "Configure Telegram bot token",
+	pi.registerCommand("telegram-create", {
+		description: "Create a new Telegram bot instance",
 		handler: async (_args, ctx) => {
-			await promptForConfig(ctx);
-		},
-	});
+			if (!ctx.hasUI) return;
 
-	pi.registerCommand("telegram-status", {
-		description: "Show Telegram bridge status",
-		handler: async (_args, ctx) => {
-			const status = [
-				`bot: ${config.botUsername ? `@${config.botUsername}` : "not configured"}`,
-				`allowed user: ${config.allowedUserId ?? "not paired"}`,
-				`polling: ${pollingPromise ? "running" : "stopped"}`,
-				`active telegram turn: ${activeTelegramTurn ? "yes" : "no"}`,
-				`queued telegram turns: ${queuedTelegramTurns.length}`,
-			];
-			ctx.ui.notify(status.join(" | "), "info");
+			const name = await ctx.ui.input("Bot name", "my-bot");
+			if (!name || name.trim().length === 0) return;
+
+			const trimmedName = name.trim().toLowerCase().replace(/[^a-z0-9-]/g, "-");
+			config = await readConfig();
+
+			if (config.bots.some((b) => b.name === trimmedName)) {
+				ctx.ui.notify(`Bot "${trimmedName}" already exists`, "error");
+				return;
+			}
+
+			const token = await ctx.ui.input("Bot token", "123456:ABCDEF...");
+			if (!token || token.trim().length === 0) return;
+
+			const response = await fetch(`https://api.telegram.org/bot${token.trim()}/getMe`);
+			const data = (await response.json()) as TelegramApiResponse<TelegramUser>;
+			if (!data.ok || !data.result) {
+				ctx.ui.notify(data.description || "Invalid Telegram bot token", "error");
+				return;
+			}
+
+			const newBot: BotConfig = {
+				name: trimmedName,
+				token: token.trim(),
+				botId: data.result.id,
+				username: data.result.username,
+			};
+
+			config = { bots: [...config.bots, newBot] };
+			await writeConfig(config);
+			ctx.ui.notify(`Bot "@${data.result.username}" created as "${trimmedName}"`, "info");
 		},
 	});
 
 	pi.registerCommand("telegram-connect", {
-		description: "Start the Telegram bridge in this pi session",
+		description: "Connect to a Telegram bot",
 		handler: async (_args, ctx) => {
+			if (!ctx.hasUI) return;
+
 			config = await readConfig();
-			if (!config.botToken) {
-				await promptForConfig(ctx);
+			if (config.bots.length === 0) {
+				ctx.ui.notify("No bots configured. Use /telegram-create first.", "warning");
 				return;
 			}
+
+			const choices = config.bots.map((b) => {
+				const status = currentBot?.name === b.name ? " (connected)" : "";
+				return `${b.name}${status} (@${b.username || "?"})`;
+			});
+
+			const selected = await ctx.ui.select("Select bot to connect:", choices);
+			if (selected === undefined) return;
+
+			const botIndex = choices.indexOf(selected);
+			const bot = config.bots[botIndex];
+			if (!bot) return;
+
+			if (currentBot?.name === bot.name) {
+				ctx.ui.notify(`Already connected to "${bot.name}"`, "info");
+				return;
+			}
+
+			await stopPolling();
+
+			currentBot = { ...bot };
 			await startPolling(ctx);
-			updateStatus(ctx);
+			ctx.ui.notify(`Connected to "${bot.name}"`, "info");
 		},
 	});
 
 	pi.registerCommand("telegram-disconnect", {
-		description: "Stop the Telegram bridge in this pi session",
+		description: "Disconnect from current Telegram bot",
 		handler: async (_args, ctx) => {
+			if (!currentBot) {
+				ctx.ui.notify("Not connected to any bot", "info");
+				return;
+			}
+			const botName = currentBot.name;
 			await stopPolling();
+			currentBot = undefined;
 			updateStatus(ctx);
+			ctx.ui.notify(`Disconnected from "${botName}"`, "info");
+		},
+	});
+
+	pi.registerCommand("telegram-delete", {
+		description: "Delete a Telegram bot",
+		handler: async (args, ctx) => {
+			config = await readConfig();
+			const name = args[0];
+
+			if (!name) {
+				if (!ctx.hasUI || config.bots.length === 0) {
+					ctx.ui.notify("Usage: /telegram-delete <name>", "info");
+					return;
+				}
+				const choices = config.bots.map((b) => b.name);
+				const selected = await ctx.ui.select("Select bot to delete:", choices);
+				if (selected === undefined) return;
+				const botIndex = choices.indexOf(selected);
+				const botToDelete = config.bots[botIndex];
+				if (!botToDelete) return;
+				if (currentBot?.name === botToDelete.name) {
+					await stopPolling();
+					currentBot = undefined;
+				}
+				config = { bots: config.bots.filter((b) => b.name !== botToDelete.name) };
+				await writeConfig(config);
+				ctx.ui.notify(`Deleted bot "${botToDelete.name}"`, "info");
+				return;
+			}
+
+			const bot = config.bots.find((b) => b.name === name);
+			if (!bot) {
+				ctx.ui.notify(`Bot "${name}" not found`, "error");
+				return;
+			}
+
+			if (currentBot?.name === bot.name) {
+				await stopPolling();
+				currentBot = undefined;
+			}
+			config = { bots: config.bots.filter((b) => b.name !== name) };
+			await writeConfig(config);
+			ctx.ui.notify(`Deleted bot "${name}"`, "info");
+		},
+	});
+
+	pi.registerCommand("telegram-status", {
+		description: "Show Telegram bot status",
+		handler: async (_args, ctx) => {
+			config = await readConfig();
+			const sessionId = getSessionId();
+
+			const lines: string[] = [];
+			lines.push("=== Telegram Bots ===");
+
+			if (config.bots.length === 0) {
+				lines.push("(no bots configured)");
+			} else {
+				for (const bot of config.bots) {
+					const isCurrentBot = currentBot?.name === bot.name;
+					const status = isCurrentBot
+						? `[${sessionId}]`
+						: bot.allowedUserId
+							? "(idle)"
+							: "(unpaired)";
+					lines.push(`- ${bot.name}: @${bot.username || "?"} ${status}`);
+				}
+			}
+
+			lines.push("");
+			lines.push(`Current session: ${sessionId}`);
+			lines.push(`Connected: ${currentBot?.name ?? "none"}`);
+
+			ctx.ui.notify(lines.join("\n"), "info");
 		},
 	});
 
 	pi.on("session_start", async (_event, ctx) => {
 		config = await readConfig();
-		await mkdir(TEMP_DIR, { recursive: true });
+		await mkdir(getTempDir(), { recursive: true });
 		updateStatus(ctx);
 	});
 
@@ -1039,6 +1154,7 @@ export default function (pi: ExtensionAPI) {
 		currentAbort = undefined;
 		preserveQueuedTurnsAsHistory = false;
 		await stopPolling();
+		currentBot = undefined;
 	});
 
 	pi.on("before_agent_start", async (event) => {
