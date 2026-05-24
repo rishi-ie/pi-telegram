@@ -2,22 +2,22 @@
 
 ![pi-telegram screenshot](screenshot.png)
 
-> Full pi build session: [View the session transcript](https://pi.dev/session/#7982ca5cff9717bbcbbc81bb4b2a495b), which captures the full pi session in which `pi-telegram` was built.
+> Full pi build session: [View the session transcript](https://pi.dev/session/#14acfe07b7844c8abec55ed9fbddc17f), which captures the full pi session in which `pi-telegram` was built.
 
-Telegram DM bridge for pi.
+Telegram DM bridge for pi with multi-bot support.
 
 ## Install
 
 From git:
 
 ```bash
-pi install git:github.com/badlogic/pi-telegram
+pi install git:github.com/rishi-ie/pi-telegram
 ```
 
 Or for a single run:
 
 ```bash
-pi -e git:github.com/badlogic/pi-telegram
+pi -e git:github.com/rishi-ie/pi-telegram
 ```
 
 ## Configure
@@ -31,48 +31,72 @@ pi -e git:github.com/badlogic/pi-telegram
 
 ### pi
 
-Start pi, then run:
-
-```bash
-/telegram-setup
-```
-
-Paste the bot token when prompted.
-
 The extension stores config in:
 
 ```text
-~/.pi/agent/telegram.json
+~/.pi/agent/telegram-bots.json
 ```
 
-## Connect a pi session
+## Commands
 
-The Telegram bridge is session-local. Connect it only in the pi session that should own the bot:
+### Create a bot
+
+```bash
+/telegram-create
+```
+
+Prompts for a bot name and token, then saves it to the config.
+
+### Connect to a bot
 
 ```bash
 /telegram-connect
 ```
 
-To stop polling in the current session:
+Shows a list of available bots. Select one to connect. Only one bot can be connected per session.
+
+### Disconnect
 
 ```bash
 /telegram-disconnect
 ```
 
-Check status:
+Disconnects from the currently connected bot.
+
+### Delete a bot
+
+```bash
+/telegram-delete <name>
+```
+
+Removes a bot from the config. Can also be called without arguments to select from a list.
+
+### Status
 
 ```bash
 /telegram-status
 ```
 
+Shows all configured bots and their connection status:
+
+```
+=== Telegram Bots ===
+- my-bot: @MyBot [session-name]
+- other-bot: @OtherBot (idle)
+- project-bot: @ProjectBot (unpaired)
+
+Current session: session-name
+Connected: my-bot
+```
+
 ## Pair your Telegram account
 
-After token setup and `/telegram-connect`:
+After connecting to a bot:
 
 1. Open the DM with your bot in Telegram
 2. Send `/start`
 
-The first DM user becomes the allowed Telegram user for the bridge. The extension only accepts messages from that user.
+The first DM user becomes the allowed Telegram user for that bot. The bridge only accepts messages from that user.
 
 ## Usage
 
@@ -87,7 +111,7 @@ Send any message in the bot DM. It is forwarded into pi with a `[telegram]` pref
 Send images, albums, or files in the DM.
 
 The extension:
-- downloads them to `~/.pi/agent/tmp/telegram`
+- downloads them to `~/.pi/agent/tmp/telegram-{session}`
 - includes local file paths in the prompt
 - forwards inbound images as image inputs to pi
 
@@ -129,7 +153,8 @@ It tries Telegram draft streaming first with `sendMessageDraft`. If that is not 
 
 ## Notes
 
-- Only one pi session should be connected to the bot at a time
+- Multiple pi sessions can each connect to their own Telegram bot independently
+- Each session uses its own temp directory based on the session identifier (derived from current working directory)
 - Replies are sent as normal Telegram messages, not quote-replies
 - Long replies are split below Telegram's 4096 character limit
 - Outbound files are sent via `telegram_attach`
