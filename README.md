@@ -1,23 +1,19 @@
-# pi-telegram
+# Telegram Bridge for pi
 
-![pi-telegram screenshot](screenshot.png)
+Connect your Telegram bots to pi sessions. Manage multiple bots, each running in its own session.
 
-> Full pi build session: [View the session transcript](https://pi.dev/session/#14acfe07b7844c8abec55ed9fbddc17f), which captures the full pi session in which `pi-telegram` was built.
+## What is this?
 
-Telegram DM bridge for pi with **multi-bot support**. Manage multiple Telegram bots and connect different sessions to different bots.
+A pi extension that bridges Telegram Direct Messages with your pi coding agent. Send messages to your bot on Telegram → they appear in pi with a `[telegram]` prefix. Replies stream back to Telegram in real-time.
 
-## Quick Install
+Supports multiple bots across multiple sessions.
 
-Give this prompt to your pi agent:
+## Installation
+
+Give this to your pi agent:
 
 ```
 Install the pi-telegram extension from git:github.com/rishi-ie/pi-telegram
-```
-
-Or for a single run:
-
-```
-pi -e git:github.com/rishi-ie/pi-telegram
 ```
 
 Or manually:
@@ -26,184 +22,128 @@ Or manually:
 pi install git:github.com/rishi-ie/pi-telegram
 ```
 
-## Configure
+## Setup
 
-### Telegram
+### 1. Create a Telegram bot
 
-1. Open [@BotFather](https://t.me/BotFather)
-2. Run `/newbot`
-3. Pick a name and username
+1. Open [@BotFather](https://t.me/BotFather) on Telegram
+2. Send `/newbot`
+3. Follow the prompts to name and create your bot
 4. Copy the bot token
 
-### Create a bot in pi
+### 2. Add the bot to pi
 
 ```bash
 /telegram-create
 ```
 
-Prompts for:
-- **Bot name** - a unique identifier (e.g., `project-a`, `work-bot`)
-- **Bot token** - paste your Telegram bot token
+You'll be prompted for:
+- **Bot name** - a short identifier (e.g., `work`, `personal`, `client-x`)
+- **Bot token** - paste the token from BotFather
 
-The bot is validated against the Telegram API and saved to config.
-
-### Connect to a bot
+### 3. Connect
 
 ```bash
 /telegram-connect
 ```
 
-Shows a list of available bots:
-```
-1. project-a (@MyProjectBot)
-2. work-bot (@WorkBot)
-3. test-bot (@TestBot)
-```
+Select your bot from the list.
 
-Select one to connect. Only one bot can be connected per session.
+### 4. Pair your account
 
-### Disconnect
-
-```bash
-/telegram-disconnect
-```
-
-### Delete a bot
-
-```bash
-/telegram-delete <name>
-```
-
-Or call without arguments to select from a list.
-
-### Status
-
-```bash
-/telegram-status
-```
-
-Shows all bots and their connection status:
-
-```
-=== Telegram Bots ===
-- project-a: @MyProjectBot [my-project-session]
-- work-bot: @WorkBot (idle)
-- test-bot: @TestBot (unpaired)
-
-Current session: my-project-session
-Connected: project-a
-```
-
-Status indicators:
-- `[session-name]` - bot is connected in this session
-- `(idle)` - bot is configured but not currently connected
-- `(unpaired)` - bot needs Telegram account pairing
-
-## Pair your Telegram account
-
-After connecting to a bot:
-
-1. Open the DM with your bot in Telegram
-2. Send `/start`
-
-The first DM user becomes the allowed Telegram user for that bot. The bridge only accepts messages from that user.
-
-## Config Location
-
-The extension stores config in:
-
-```text
-~/.pi/agent/telegram-bots.json
-```
+Send `/start` to your bot in Telegram. Your account is now paired - the bot will only accept messages from you.
 
 ## Usage
 
-Chat with your bot in Telegram DMs.
+Send messages to your bot on Telegram. They appear in pi as user messages prefixed with `[telegram]`.
 
-### Send text
+### Text
 
-Send any message in the bot DM. It is forwarded into pi with a `[telegram]` prefix.
+Just type normally. Your message goes to pi with the `[telegram]` prefix.
 
-### Send images and files
+### Files
 
-Send images, albums, or files in the DM.
+Send images, documents, audio, or videos directly. They're downloaded and the file paths are included in your prompt. Images are sent as image content.
 
-The extension:
-- downloads them to `~/.pi/agent/tmp/telegram-{session}`
-- includes local file paths in the prompt
-- forwards inbound images as image inputs to pi
+### Get files back
 
-### Ask for files back
+Ask pi to generate something:
 
-If you ask pi for a file or generated artifact, pi should call the `telegram_attach` tool. The extension then sends those files with the next Telegram reply.
+```
+Write a script that does X and send it back to me
+```
 
-Examples:
-- `summarize this image`
-- `read this README and summarize it`
-- `write me a markdown file with the plan and send it back`
-- `generate a shell script and attach it`
+pi uses the `telegram_attach` tool and the file arrives in your Telegram chat.
 
 ### Stop a run
 
-In Telegram, send:
-
-```text
+```
 stop
 ```
 
-or:
+Abort the current pi turn.
 
-```text
-/stop
+### Queue messages
+
+Send multiple messages while pi is busy. They're queued and processed in order.
+
+## Commands
+
+| Command | What it does |
+|---------|--------------|
+| `/telegram-create` | Add a new bot |
+| `/telegram-connect` | Connect to a bot |
+| `/telegram-disconnect` | Disconnect current bot |
+| `/telegram-delete <name>` | Remove a bot |
+| `/telegram-status` | Show all bots and status |
+
+## Multiple Sessions
+
+Each session connects to one bot. Different terminals, different bots.
+
+```
+Terminal 1:
+  cd ~/work/projects/api && pi
+  /telegram-connect  → selects "api-bot"
+
+Terminal 2:
+  cd ~/work/projects/web && pi
+  /telegram-create   → creates "web-bot"
+  /telegram-connect  → selects "web-bot"
 ```
 
-That aborts the active pi turn.
+Both bots work independently.
 
-### Queue follow-ups
+## File Storage
 
-If you send more Telegram messages while pi is busy, they are queued and processed in order.
+Incoming files go to:
 
-## Streaming
-
-The extension streams assistant text previews back to Telegram while pi is generating.
-
-It tries Telegram draft streaming first with `sendMessageDraft`. If that is not supported for your bot, it falls back to `sendMessage` plus `editMessageText`.
-
-## Multi-Session Support
-
-Each pi session can connect to a different Telegram bot. The session is identified by the current working directory name.
-
-Example workflow:
 ```
-# Terminal 1 - Project A
-cd ~/projects/project-a && pi
-/telegram-connect  # select "project-a" bot
-
-# Terminal 2 - Project B
-cd ~/projects/project-b && pi
-/telegram-create   # create a new bot
-/telegram-connect # select "project-b" bot
-
-# Now you have two independent sessions, each connected to its own bot
+~/.pi/agent/tmp/telegram-{session}/
 ```
 
-## Commands Reference
+Where `{session}` is your current working directory name.
 
-| Command | Description |
-|---------|-------------|
-| `/telegram-create` | Create a new bot instance |
-| `/telegram-connect` | Connect to an existing bot |
-| `/telegram-disconnect` | Disconnect from current bot |
-| `/telegram-delete <name>` | Remove a bot from config |
-| `/telegram-status` | Show all bots and their status |
+Bot configuration:
 
-## Notes
+```
+~/.pi/agent/telegram-bots.json
+```
 
-- Multiple pi sessions can each connect to their own Telegram bot independently
-- Each session uses its own temp directory based on the session identifier (derived from current working directory)
-- Replies are sent as normal Telegram messages, not quote-replies
-- Long replies are split below Telegram's 4096 character limit
-- Outbound files are sent via `telegram_attach`
+## Example Config
+
+```json
+{
+  "bots": [
+    {
+      "name": "work",
+      "token": "123456:ABC-DEF...",
+      "username": "MyWorkBot",
+      "allowedUserId": 12345678
+    }
+  ]
+}
+```
 
 ## License
 
